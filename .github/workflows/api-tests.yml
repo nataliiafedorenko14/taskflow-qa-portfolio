@@ -3,6 +3,11 @@
 # test. Public repos get unlimited free runner minutes.
 name: API tests
 
+# The badge step pushes a commit back to main -> the default read-only
+# GITHUB_TOKEN is not enough.
+permissions:
+  contents: write
+
 on:
   push:
     branches: [main]
