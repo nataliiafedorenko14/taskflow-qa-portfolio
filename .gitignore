@@ -58,3 +58,9 @@ Packages/
 *.swp
 *.swo
 *~
+
+# Local working artifacts
+pdf-qa*/
+coverage.xml
+add_github_block.py
+add_english_page.py
