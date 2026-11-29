@@ -1,5 +1,6 @@
 # CI: run the API test suite and the linter on every push to main and on
-# pull requests. Public repos get unlimited free runner minutes.
+# pull requests. A nightly schedule runs the full regression plus a load
+# test. Public repos get unlimited free runner minutes.
 name: API tests
 
 on:
@@ -7,6 +8,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:   # allows a manual run from the Actions tab
+  schedule:
+    - cron: "43 3 * * *"   # nightly regression, 03:43 UTC
 
 jobs:
   # Job 1: static analysis. Runs in parallel with the tests — a failure
@@ -51,7 +54,55 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      # 4. Run the API test suite (pytest exits non-zero on failure -> red job).
-      - name: Run API tests
+      # 4. Run the API test suite with coverage. pytest exits non-zero on a
+      # failing test OR when coverage drops below the threshold -> red job.
+      - name: Run API tests with coverage
         working-directory: server
-        run: pytest -v
+        run: pytest -v --cov=app --cov-report=term-missing --cov-report=xml --cov-fail-under=75
+
+      # 5. Refresh the coverage badge in the repo (only on pushes to main;
+      # "[skip ci]" prevents this commit from re-triggering the workflow).
+      - name: Update coverage badge
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          pip install genbadge[coverage]
+          genbadge coverage -i server/coverage.xml -o docs/coverage-badge.svg
+          if ! git diff --quiet docs/coverage-badge.svg; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add docs/coverage-badge.svg
+            git commit -m "Update coverage badge [skip ci]"
+            git push
+          fi
+
+  # Job 3: load test — nightly only (and on manual runs), to keep pushes fast.
+  load-test:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # Start the real server, then hammer it with 10 concurrent users.
+      # --exit-code-on-error 1 turns any failed request into a red job.
+      - name: Run load test
+        working-directory: server
+        run: |
+          python -m app.cli init
+          uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8000/api/test/seed-info > /dev/null && break
+            sleep 1
+          done
+          locust -f load/locustfile.py --headless -u 10 -r 2 -t 60s \
+            --host http://127.0.0.1:8000 --exit-code-on-error 1
